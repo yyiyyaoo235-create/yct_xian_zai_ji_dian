@@ -6173,46 +6173,76 @@ function makeGame(cfg){
  function hit(a,b,ex=0){if(!running||lock)return;for(const f of fruits.slice()){if(!running||lock)break;if(distSeg(f.x,f.y,a.x,a.y,b.x,b.y)<=f.r+ex)slice(f)}}
 
  /* camera: phát hiện chuyển động (tay vẫy) trong vùng của từng quả, chạy offline */
- let dotX=0,dotY=0,dotT=-9,dotOn=false,lastMs=0,candN=0,candX=0,candY=0;
- function hideDot(){dotOn=false;candN=0;dotEl.classList.remove('on')}
- /* camera: tìm ĐẦU TAY đang vẫy, hiện điểm sáng bám theo; điểm sáng quét qua quả nào thì chém quả đó.
-    Chống nhảy lung tung: lấy mẫu ~18 khung/giây, trừ thay đổi sáng toàn khung, lọc điểm nhiễu lẻ,
-    chọn CỤM chuyển động lớn nhất gần điểm sáng hiện tại (không lấy mọi điểm), và chỉ chấp nhận cú nhảy xa khi 3 lần liền cùng một chỗ */
+ let dotX=0,dotY=0,dotT=-9,dotOn=false,lastMs=0,candN=0,candX=0,candY=0,hist=[];
+ /* nhận diện khuôn mặt (bộ tiny face detector có sẵn trong file, dùng chung với game nghiêng đầu) để LOẠI vùng đầu khỏi việc dò tay */
+ let faceReady=0,faceBusy=false,faceBox=null,faceAt=0,faceTry=0;
+ async function faceInit(){if(faceReady)return;faceReady=1;
+  try{if(typeof faceapi==='undefined'||typeof TG_MODELS==='undefined'){faceReady=-1;return}
+   if(!faceapi.nets.tinyFaceDetector.isLoaded){await faceapi.tf.ready();const m=TG_MODELS.det,bf=x=>Uint8Array.from(atob(x),c=>c.charCodeAt(0)).buffer;
+    faceapi.nets.tinyFaceDetector.loadFromWeightMap(faceapi.tf.io.decodeWeights(bf(m.bin),m.weights))}
+   faceReady=2}catch(e){faceReady=-1}}
+ async function faceScan(){if(faceReady!==2||faceBusy)return;faceBusy=true;
+  try{const r=await faceapi.detectSingleFace(vid,new faceapi.TinyFaceDetectorOptions({inputSize:160,scoreThreshold:.35}));
+   if(r){faceBox={x:r.box.x,y:r.box.y,w:r.box.width,h:r.box.height};faceAt=performance.now()}}catch(e){}
+  faceBusy=false}
+ function hideDot(){dotOn=false;candN=0;hist=[];faceBox=null;dotEl.classList.remove('on')}
+ /* camera: tìm ĐẦU NGÓN TAY = điểm CAO NHẤT của bàn tay đang động (không phải trọng tâm).
+    1) lưới 96 ô ngang, ~22 khung/giây, trừ đổi sáng chung; 2) gộp chuyển động của 3 lần dò gần nhất để có hình bàn tay đầy đủ;
+    3) chỉ giữ chuyển động nằm trên/sát vùng MÀU DA (nếu quá ít vùng da thì dùng tất cả chuyển động);
+    4) gom thành cụm, chọn cụm lớn nhất và gần điểm sáng hiện tại; 5) đầu ngón = trung bình x của 2 hàng ô trên cùng của cụm;
+    6) lọc nhiễu: cần 2 lần dò liền cùng một chỗ mới hiện điểm sáng; nhảy xa phải lặp lại 3 lần mới tin. */
  function motion(){if(!camOn||vid.readyState<2||!vid.videoWidth||!running){if(dotOn)hideDot();return}
-  const nowMs=performance.now();if(nowMs-lastMs<55)return;lastMs=nowMs;
-  const mw=64,mh=Math.max(24,Math.round(mw*H/W)),N=mw*mh;if(mc.width!==mw||mc.height!==mh){mc.width=mw;mc.height=mh;prevL=null}
+  const nowMs=performance.now();if(nowMs-lastMs<45)return;lastMs=nowMs;
+  const mw=96,mh=Math.max(36,Math.round(mw*H/W)),N=mw*mh;if(mc.width!==mw||mc.height!==mh){mc.width=mw;mc.height=mh;prevL=null}
   const vw=vid.videoWidth,vh=vid.videoHeight,ar=W/H;let sw=vw,sh=vw/ar;if(sh>vh){sh=vh;sw=vh*ar}
   mx.save();mx.translate(mw,0);mx.scale(-1,1);mx.drawImage(vid,(vw-sw)/2,(vh-sh)/2,sw,sh,0,0,mw,mh);mx.restore();
-  const d=mx.getImageData(0,0,mw,mh).data,L=new Float32Array(N);for(let i=0;i<N;i++)L[i]=d[i*4]*.3+d[i*4+1]*.59+d[i*4+2]*.11;
-  if(!prevL){prevL=L;return}
+  const d=mx.getImageData(0,0,mw,mh).data,L=new Float32Array(N),S=new Uint8Array(N);
+  for(let i=0;i<N;i++){const r=d[i*4],g=d[i*4+1],bl=d[i*4+2];L[i]=r*.3+g*.59+bl*.11;
+   const cr=128+.5*r-.4187*g-.0813*bl,cb=128-.1687*r-.3313*g+.5*bl;S[i]=(cr>133&&cr<180&&cb>75&&cb<135)?1:0}
+  if(!prevL){prevL=L;hist=[];return}
   let sum=0;for(let i=0;i<N;i++)sum+=L[i]-prevL[i];const off=sum/N;   /* camera tự chỉnh sáng: trừ phần đổi sáng chung */
-  const M=new Uint8Array(N);for(let i=0;i<N;i++)if(Math.abs(L[i]-prevL[i]-off)>28)M[i]=1;
+  const M0=new Uint8Array(N);for(let i=0;i<N;i++)if(Math.abs(L[i]-prevL[i]-off)>22)M0[i]=1;
   prevL=L;
-  const K=new Uint8Array(N);let tot=0;   /* bỏ điểm nhiễu lẻ: phải có ≥2 điểm động bên cạnh */
-  for(let y=1;y<mh-1;y++)for(let x=1;x<mw-1;x++){const i=y*mw+x;if(!M[i])continue;
-   const c=M[i-1]+M[i+1]+M[i-mw]+M[i+mw]+M[i-mw-1]+M[i-mw+1]+M[i+mw-1]+M[i+mw+1];if(c>=2){K[i]=1;tot++}}
-  if(tot<6||tot>N*.4){if(dotOn&&t-dotT>1.2)hideDot();return}   /* quá ít = nhiễu; quá nhiều = máy rung / cả người động */
-  /* gom thành các cụm */
+  const K0=new Uint8Array(N);   /* bỏ điểm nhiễu lẻ: phải có ≥2 điểm động bên cạnh */
+  for(let y=1;y<mh-1;y++)for(let x=1;x<mw-1;x++){const i=y*mw+x;if(!M0[i])continue;
+   if(M0[i-1]+M0[i+1]+M0[i-mw]+M0[i+mw]+M0[i-mw-1]+M0[i-mw+1]+M0[i+mw-1]+M0[i+mw+1]>=2)K0[i]=1}
+  hist.push(K0);if(hist.length>3)hist.shift();
+  const K=new Uint8Array(N);let tot=0;for(let i=0;i<N;i++){for(let k=0;k<hist.length;k++)if(hist[k][i]){K[i]=1;break}if(K[i])tot++}
+  if(tot<8||tot>N*.4){if(dotOn&&t-dotT>1.2)hideDot();return}   /* quá ít = nhiễu; quá nhiều = máy rung / cả người động */
+  /* giữ phần chuyển động nằm trên/sát vùng da (giãn 1 ô) */
+  const G=new Uint8Array(N);let gn=0;
+  for(let y=1;y<mh-1;y++)for(let x=1;x<mw-1;x++){const i=y*mw+x;if(!K[i])continue;
+   if(S[i]||S[i-1]||S[i+1]||S[i-mw]||S[i+mw]||S[i-mw-1]||S[i-mw+1]||S[i+mw-1]||S[i+mw+1]){G[i]=1;gn++}}
+  const U=gn>=10?G:K;
+  if(faceReady===0)faceInit();
+  if(nowMs-faceTry>200){faceTry=nowMs;faceScan()}
+  if(faceBox&&nowMs-faceAt<1500){   /* đổi hộp mặt (toạ độ video) sang toạ độ lưới: lật gương + cắt giống lúc vẽ; nới ra tai/tóc/cổ */
+   const fx=(vw-sw)/2,fy=(vh-sh)/2,bw=faceBox.w,bh=faceBox.h;
+   const gx1=Math.floor((1-(faceBox.x+bw*1.2-fx)/sw)*mw),gx2=Math.ceil((1-(faceBox.x-bw*.2-fx)/sw)*mw);
+   const gy1=Math.floor((faceBox.y-bh*.6-fy)/sh*mh),gy2=Math.ceil((faceBox.y+bh*2.1-fy)/sh*mh);
+   for(let y=Math.max(0,gy1);y<Math.min(mh,gy2);y++)for(let x=Math.max(0,gx1);x<Math.min(mw,gx2);x++)U[y*mw+x]=0}
   const seen=new Uint8Array(N);let best=null,bestSc=0;
-  for(let s=0;s<N;s++){if(!K[s]||seen[s])continue;
+  for(let s=0;s<N;s++){if(!U[s]||seen[s])continue;
    const cells=[],st=[s];seen[s]=1;
    while(st.length){const i=st.pop();cells.push(i);const x=i%mw,y=(i/mw)|0;
-    for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){if(!dx&&!dy)continue;const xx=x+dx,yy=y+dy;if(xx<0||yy<0||xx>=mw||yy>=mh)continue;const j=yy*mw+xx;if(K[j]&&!seen[j]){seen[j]=1;st.push(j)}}}
-   if(cells.length<5)continue;
-   let top=mh,bot=0;for(const i of cells){const y=(i/mw)|0;if(y<top)top=y;if(y>bot)bot=y}
-   const lim=top+Math.max(2,(bot-top+1)*.4);let sx=0,sy=0,n=0;   /* đầu tay = phần cao nhất của cụm */
-   for(const i of cells){const y=(i/mw)|0;if(y<=lim){sx+=i%mw;sy+=y;n++}}
-   const cx=clamp((sx/n+.5)*W/mw,0,W),cy=clamp((sy/n+.5)*H/mh,0,H);
+    for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){if(!dx&&!dy)continue;const xx=x+dx,yy=y+dy;if(xx<0||yy<0||xx>=mw||yy>=mh)continue;const j=yy*mw+xx;if(U[j]&&!seen[j]){seen[j]=1;st.push(j)}}}
+   if(cells.length<14)continue;
+   let top=mh;for(const i of cells){const y=(i/mw)|0;if(y<top)top=y}
+   let sx=0,n=0;for(const i of cells){const y=(i/mw)|0;if(y<=top+1){sx+=i%mw;n++}}   /* đầu ngón = 2 hàng ô trên cùng */
+   const cx=clamp((sx/n+.5)*W/mw,0,W),cy=clamp((top+.5)*H/mh,0,H);
    let sc=cells.length;if(dotOn){const dd=Math.hypot(cx-dotX,cy-dotY);sc*=1+1.5*Math.max(0,1-dd/(W*.35))}   /* ưu tiên cụm gần điểm sáng */
    if(sc>bestSc){bestSc=sc;best={x:cx,y:cy}}}
   if(!best){if(dotOn&&t-dotT>1.2)hideDot();return}
-  let tx=best.x,ty=best.y,jump=false;
+  const tx=best.x,ty=best.y;let jump=false;
   if(dotOn&&t-dotT<.5&&Math.hypot(tx-dotX,ty-dotY)>W*.3){   /* nhảy xa bất thường: phải lặp lại 3 lần liền mới tin */
    if(candN&&Math.hypot(tx-candX,ty-candY)<W*.15)candN++;else candN=1;candX=tx;candY=ty;
    if(candN<3)return;jump=true}
+  else if(!dotOn){   /* mới xuất hiện: cần 2 lần dò liền cùng một chỗ */
+   if(candN&&Math.hypot(tx-candX,ty-candY)<W*.2)candN++;else candN=1;candX=tx;candY=ty;
+   if(candN<2)return}
   candN=0;
   const a={x:dotX,y:dotY,t:nowMs};
-  if(!dotOn||jump){dotX=tx;dotY=ty;a.x=tx;a.y=ty}else{dotX+=(tx-dotX)*.55;dotY+=(ty-dotY)*.55}
+  if(!dotOn||jump){dotX=tx;dotY=ty;a.x=tx;a.y=ty}else{dotX+=(tx-dotX)*.6;dotY+=(ty-dotY)*.6}
   dotT=t;dotOn=true;dotEl.classList.add('on');dotEl.style.transform=`translate(${dotX.toFixed(1)}px,${dotY.toFixed(1)}px)`;
   const b={x:dotX,y:dotY,t:nowMs};trail.push(b);
   if(!lock&&t>=camBlock)hit(a,b,14)}
