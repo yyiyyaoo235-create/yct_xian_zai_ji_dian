@@ -46,11 +46,12 @@ h2{font-size:clamp(28px,4.5vw,52px);line-height:1.12;color:var(--green);margin:0
 .action:active{transform:translateY(2px);box-shadow:0 2px 0 #245c3b}.action.light{background:white;color:var(--green);border:2px solid var(--line);box-shadow:none}
 .row{display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap}
 .clock-layout{display:flex;align-items:center;justify-content:center;gap:clamp(20px,6vw,70px);flex-wrap:wrap;width:100%}
-.clock{width:clamp(190px,30vw,290px);aspect-ratio:1;border-radius:50%;background:#fff;border:10px solid #8ab995;position:relative;box-shadow:inset 0 0 0 5px #e8f4e8,0 8px 0 #dce9d8;flex:none}
-.clock .n{position:absolute;left:50%;top:50%;font-weight:800;font-size:clamp(15px,2vw,22px);transform:translate(-50%,-50%)}
-.hand{position:absolute;left:50%;bottom:50%;transform-origin:bottom center;border-radius:9px;z-index:2}
-.hour{height:27%;width:7px;background:#4b7051}.minute{height:39%;width:5px;background:#e28c45}
-.clock:after{content:"";position:absolute;left:calc(50% - 7px);top:calc(50% - 7px);width:14px;height:14px;background:#4b7051;border-radius:50%;z-index:4}
+.clock{width:clamp(190px,30vw,290px);aspect-ratio:186/92;border-radius:22px;background:linear-gradient(180deg,#26372f,#1b2a23);border:8px solid #8ab995;position:relative;box-shadow:inset 0 0 0 4px #0f1a15,0 8px 0 #dce9d8;flex:none;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.clock svg{width:94%;height:auto;display:block}
+.clock .sg{fill:#2f4a3b}.clock .sg.on{fill:#7dffb4;filter:drop-shadow(0 0 3px #4dff9a)}
+.clock .cl{fill:#7dffb4;filter:drop-shadow(0 0 3px #4dff9a);animation:clBlink 1s steps(1) infinite}
+@keyframes clBlink{50%{opacity:.25}}
+.tg-mid .clock,.rk-side .clock{width:min(32vw,52vh)}
 .clock-copy{min-width:min(300px,90vw);display:flex;flex-direction:column;align-items:center;gap:12px}
 .clock-copy .pinyin{order:1}.clock-copy .speech{order:2}
 .time-read{font-size:clamp(34px,5vw,58px);font-weight:900;color:#397c53}
@@ -877,8 +878,17 @@ const digits=['零','一','二','三','四','五','六','七','八','九','十']
 function cn(n){if(n<=10)return digits[n];const t=Math.floor(n/10),u=n%10;return (t>1?digits[t]:'')+'十'+(u?digits[u]:'')}
 function py(n){if(n<=10)return pyDigits[n];const t=Math.floor(n/10),u=n%10;return (t>1?pyDigits[t]+' ':'')+'shí'+(u?' '+pyDigits[u]:'')}
 const cnH=h=>h===2?'两':cn(h),pyH=h=>h===2?'liǎng':py(h);
-function buildClock(el){el.innerHTML='';for(let n=1;n<=12;n++){let a=document.createElement('span');a.className='n';let ang=n*Math.PI/6;a.style.left=(50+Math.sin(ang)*42)+'%';a.style.top=(50-Math.cos(ang)*42)+'%';a.textContent=n;el.appendChild(a)}let h=document.createElement('div');h.className='hand hour';h.id=el.id+'H';let m=document.createElement('div');m.className='hand minute';m.id=el.id+'M';el.append(h,m)}
-function clockTime(id,h,m){document.getElementById(id+'H').style.transform=`translateX(-50%) rotate(${(h%12)*30+m*.5}deg)`;document.getElementById(id+'M').style.transform=`translateX(-50%) rotate(${m*6}deg)`}
+/* đồng hồ điện tử 7 đoạn (SVG): giữ nguyên tên hàm buildClock / clockTime để mọi slide và game dùng chung */
+const SEG_ON={0:'abcdef',1:'bc',2:'abdeg',3:'abcdg',4:'bcfg',5:'acdfg',6:'acdefg',7:'abc',8:'abcdefg',9:'abcdfg'};
+function segPoly(x,y,l,hor){const t=7,h=t/2;return hor?`${x},${y+h} ${x+h},${y} ${x+l-h},${y} ${x+l},${y+h} ${x+l-h},${y+t} ${x+h},${y+t}`:`${x+h},${y} ${x+t},${y+h} ${x+t},${y+l-h} ${x+h},${y+l} ${x},${y+l-h} ${x},${y+h}`}
+function buildClock(el){const W=30,H=56,oy=14,xs=[10,48,108,146];let g='';
+ xs.forEach((ox,d)=>{const P={a:segPoly(ox+4,oy,W-8,1),g:segPoly(ox+4,oy+H/2-3.5,W-8,1),d:segPoly(ox+4,oy+H-7,W-8,1),f:segPoly(ox,oy+4,22,0),b:segPoly(ox+W-7,oy+4,22,0),e:segPoly(ox,oy+H/2+2,22,0),c:segPoly(ox+W-7,oy+H/2+2,22,0)};
+  g+=`<g data-d="${d}">`+Object.keys(P).map(k=>`<polygon class="sg" data-s="${k}" points="${P[k]}"/>`).join('')+'</g>'});
+ g+=`<rect class="cl" x="93" y="${oy+14}" width="7" height="7" rx="1.5"/><rect class="cl" x="93" y="${oy+35}" width="7" height="7" rx="1.5"/>`;
+ el.innerHTML=`<svg viewBox="0 0 186 84" role="img" aria-hidden="true">${g}</svg>`}
+function clockTime(id,h,m){const el=document.getElementById(id),hh=(h%12)||12,t=[hh>=10?Math.floor(hh/10):-1,hh%10,Math.floor(m/10),m%10];
+ el.setAttribute('data-time',hh+':'+String(m).padStart(2,'0'));
+ t.forEach((v,d)=>{const on=v<0?'':SEG_ON[v];el.querySelectorAll(`g[data-d="${d}"] .sg`).forEach(p=>p.classList.toggle('on',on.indexOf(p.dataset.s)>=0))})}
 ['tiltClock','dianClock','fenClock','dianClock2','fenClock2'].forEach(id=>buildClock(document.getElementById(id)));clockTime('dianClock',9,0);clockTime('fenClock',9,10);clockTime('dianClock2',2,0);clockTime('fenClock2',2,20);
 /* âm thanh tạo bằng Web Audio, không cần file ngoài */
 let ac,soundOn=true;
